@@ -1,4 +1,4 @@
-package com.pyding.trade_hub;
+package com.pyding.trade_hub.data;
 
 import java.util.*;
 import net.minecraft.nbt.*;
@@ -10,6 +10,8 @@ public final class TradeSavedData extends SavedData {
     public final Map<UUID,TradeRecord> listings=new LinkedHashMap<>();
     public final Map<UUID,List<ItemStack>> mailbox=new HashMap<>();
     public final Set<UUID> charterRecipients=new HashSet<>();
+    public final Set<UUID> bannedPlayers=new HashSet<>();
+    public final Set<String> bannedNames=new HashSet<>();
     public static TradeSavedData get(MinecraftServer server) {
         return server.overworld().getDataStorage().computeIfAbsent(TradeSavedData::load,TradeSavedData::new,"trade_hub_world");
     }
@@ -25,6 +27,13 @@ public final class TradeSavedData extends SavedData {
             d.mailbox.put(id,items);
         }
         for(Tag x:t.getList("charters",Tag.TAG_INT_ARRAY)) { try {d.charterRecipients.add(NbtUtils.loadUUID(x));}catch(RuntimeException ignored){} }
+        for(Tag x:t.getList("bannedPlayers",Tag.TAG_INT_ARRAY)) {
+            try {d.bannedPlayers.add(NbtUtils.loadUUID(x));} catch(RuntimeException ignored) {}
+        }
+        for(Tag x:t.getList("bannedNames",Tag.TAG_STRING)) {
+            String name=x.getAsString().toLowerCase(Locale.ROOT);
+            if(name.matches("[a-z0-9_]{3,16}"))d.bannedNames.add(name);
+        }
         return d;
     }
     @Override public CompoundTag save(CompoundTag t) {
@@ -34,6 +43,8 @@ public final class TradeSavedData extends SavedData {
             for(ItemStack s:entry.getValue())items.add(s.save(new CompoundTag())); e.put("items",items); mail.add(e);
         } t.put("mailbox",mail);
         ListTag charters=new ListTag(); for(UUID id:charterRecipients)charters.add(NbtUtils.createUUID(id)); t.put("charters",charters);
+        ListTag bannedIds=new ListTag(); for(UUID id:bannedPlayers)bannedIds.add(NbtUtils.createUUID(id)); t.put("bannedPlayers",bannedIds);
+        ListTag bannedNamesTag=new ListTag(); for(String name:bannedNames)bannedNamesTag.add(StringTag.valueOf(name)); t.put("bannedNames",bannedNamesTag);
         return t;
     }
 }

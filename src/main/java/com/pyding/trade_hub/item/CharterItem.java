@@ -1,4 +1,6 @@
-package com.pyding.trade_hub;
+package com.pyding.trade_hub.item;
+
+import com.pyding.trade_hub.server.TradeUtils;
 
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;

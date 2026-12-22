@@ -1,10 +1,22 @@
-package com.pyding.trade_hub;
+package com.pyding.trade_hub.server;
 
+import com.pyding.trade_hub.config.TradeConfig;
+import com.pyding.trade_hub.data.TradeRecord;
+import com.pyding.trade_hub.data.TradeSavedData;
+import com.pyding.trade_hub.network.TradeNetwork;
+import com.pyding.trade_hub.TradeHub;
+
+import com.mojang.authlib.GameProfile;
+import java.nio.charset.StandardCharsets;
 import java.net.URI;
 import java.net.http.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
@@ -17,6 +29,9 @@ import net.minecraftforge.event.entity.player.PlayerEvent;
 
 public final class TradeUtils {
     private TradeUtils() {}
+    private static final UUID BOT_ID=UUID.nameUUIDFromBytes("trade_hub:testing:Bot".getBytes(StandardCharsets.UTF_8));
+    private static final Item[] TEST_OFFERS={Items.DIAMOND,Items.GOLD_INGOT,Items.EMERALD,Items.IRON_INGOT,Items.REDSTONE,Items.LAPIS_LAZULI,Items.ENDER_PEARL,Items.OBSIDIAN,Items.BLAZE_ROD,Items.COPPER_INGOT,Items.NETHERITE_SCRAP,Items.AMETHYST_SHARD};
+    private static final Item[] TEST_PRICES={Items.IRON_INGOT,Items.DIAMOND,Items.EMERALD,Items.GOLD_INGOT,Items.COAL,Items.COPPER_INGOT,Items.LAPIS_LAZULI,Items.REDSTONE,Items.QUARTZ,Items.AMETHYST_SHARD};
     private static volatile Set<String> premium=Set.of();
     private static volatile long lastRefresh=0;
     public static void firstJoin(PlayerEvent.PlayerLoggedInEvent e) {
@@ -62,6 +77,14 @@ public final class TradeUtils {
     }
     public static int limit(ServerPlayer p) {int base=TradeConfig.MAX_LISTINGS.get();return premium.contains(p.getGameProfile().getName().toLowerCase(Locale.ROOT))?base*2:base;}
     public static int count(TradeSavedData d,UUID owner) {return (int)d.listings.values().stream().filter(r->r.owner.equals(owner)).count();}
+    public static boolean isBanned(TradeSavedData d,UUID id,String name) {
+        return (id!=null&&d.bannedPlayers.contains(id))||(name!=null&&d.bannedNames.contains(name.toLowerCase(Locale.ROOT)));
+    }
+    public static boolean forbidBanned(ServerPlayer p) {
+        if(!isBanned(TradeSavedData.get(p.server),p.getUUID(),p.getGameProfile().getName()))return false;
+        error(p,"message.trade_hub.banned");
+        return true;
+    }
     public static void error(ServerPlayer p,String key) {TradeNetwork.sendNotice(p,key);}
     public static boolean validAmount(int n) {return n>0&&n<=TradeConfig.MAX_AMOUNT.get();}
     public static ItemStack template(String id,CompoundTag nbt) {
@@ -87,6 +110,7 @@ public final class TradeUtils {
         d.setDirty();
     }
     public static void create(ServerPlayer p,int slot,int amount,String wantedId,int wantedAmount,CompoundTag wantedNbt,boolean auction,int minutes) {
+        if(forbidBanned(p))return;
         TradeSavedData d=TradeSavedData.get(p.server);
         if(count(d,p.getUUID())>=limit(p)){error(p,"message.trade_hub.limit");return;}
         if(slot<0||slot>=p.getInventory().getContainerSize()){error(p,"message.trade_hub.select_offer");return;}
@@ -102,17 +126,19 @@ public final class TradeUtils {
         d.listings.put(r.id,r);d.setDirty();broadcast(p.server);TradeNetwork.sendNotice(p,"message.trade_hub.created");
     }
     public static void buy(ServerPlayer p,UUID id) {
+        if(forbidBanned(p))return;
         TradeSavedData d=TradeSavedData.get(p.server);TradeRecord r=d.listings.get(id);
         if(r==null||!r.enabled||r.auction||r.owner.equals(p.getUUID())){error(p,"message.trade_hub.invalid");return;}
         if(!remove(p,r.wanted,r.wantedCount)){error(p,"message.trade_hub.insufficient");return;}
-        d.listings.remove(id);queue(d,r.owner,r.wanted,r.wantedCount);queue(d,p.getUUID(),r.offered,r.offeredCount);d.setDirty();broadcast(p.server);
+        d.listings.remove(id);queue(d,r.owner,r.wanted,r.wantedCount);queue(d,p.getUUID(),r.offered,r.offeredCount);d.setDirty();broadcast(p.server);TradeNetwork.sendNotice(p,"message.trade_hub.traded");
     }
     public static void bid(ServerPlayer p,UUID id,int amount) {
+        if(forbidBanned(p))return;
         TradeSavedData d=TradeSavedData.get(p.server);TradeRecord r=d.listings.get(id);
         if(r==null||!r.auction||!r.enabled||r.owner.equals(p.getUUID())||r.endsAt<=System.currentTimeMillis()||!validAmount(amount)||amount<r.wantedCount||amount<=r.highestBid){error(p,"message.trade_hub.invalid");return;}
         if(!remove(p,r.wanted,amount)){error(p,"message.trade_hub.insufficient");return;}
         if(r.leader!=null)queue(d,r.leader,r.wanted,r.highestBid);
-        r.leader=p.getUUID();r.highestBid=amount;d.setDirty();broadcast(p.server);
+        r.leader=p.getUUID();r.leaderName=p.getGameProfile().getName();r.highestBid=amount;d.setDirty();broadcast(p.server);TradeNetwork.sendNotice(p,"message.trade_hub.bid_placed");
     }
     public static void manage(ServerPlayer p,UUID id,boolean delete) {
         TradeSavedData d=TradeSavedData.get(p.server);TradeRecord r=d.listings.get(id);
@@ -138,5 +164,102 @@ public final class TradeUtils {
         for(int i=0;i<36;i++)inventory.setItem(i,simulation.get(i));
         d.mailbox.remove(p.getUUID());d.setDirty();TradeNetwork.sendSnapshot(p,false);
     }
-    public static void broadcast(MinecraftServer server) {for(ServerPlayer p:server.getPlayerList().getPlayers())TradeNetwork.sendSnapshot(p,false);}
+    public static int createTestingTrades(CommandSourceStack source,int amount,boolean isAuction) {
+        MinecraftServer server=source.getServer();
+        TradeSavedData data=TradeSavedData.get(server);
+        RandomSource random=server.overworld().getRandom();
+        int created=0;
+        for(int i=0;i<amount;i++) {
+            Item offeredItem=TEST_OFFERS[random.nextInt(TEST_OFFERS.length)];
+            Item wantedItem=TEST_PRICES[random.nextInt(TEST_PRICES.length)];
+            if(offeredItem==wantedItem) {
+                for(int j=0;j<TEST_PRICES.length;j++) {
+                    wantedItem=TEST_PRICES[(i+j)%TEST_PRICES.length];
+                    if(offeredItem!=wantedItem)break;
+                }
+            }
+            int offeredCount=1+random.nextInt(64);
+            int wantedCount=1+random.nextInt(64);
+            long endsAt=isAuction?System.currentTimeMillis()+60000L:0L;
+            TradeRecord record=new TradeRecord(UUID.randomUUID(),BOT_ID,"Bot",new ItemStack(offeredItem),offeredCount,new ItemStack(wantedItem),wantedCount,isAuction,endsAt);
+            data.listings.put(record.id,record);
+            created++;
+        }
+        data.setDirty();
+        broadcast(server);
+        int total=created;
+        source.sendSuccess(()->Component.translatable(isAuction?"message.trade_hub.testing_auctions_created":"message.trade_hub.testing_created",total),true);
+        return created;
+    }
+
+    private static void cancelListing(TradeSavedData data,TradeRecord record) {
+        data.listings.remove(record.id);
+        if(!BOT_ID.equals(record.owner))queue(data,record.owner,record.offered,record.offeredCount);
+        if(record.leader!=null)queue(data,record.leader,record.wanted,record.highestBid);
+        data.setDirty();
+    }
+
+    public static int clearAllTrades(CommandSourceStack source) {
+        MinecraftServer server=source.getServer();
+        TradeSavedData data=TradeSavedData.get(server);
+        int count=data.listings.size();
+        for(TradeRecord record:new ArrayList<>(data.listings.values()))cancelListing(data,record);
+        data.setDirty();
+        broadcast(server);
+        source.sendSuccess(()->Component.translatable("message.trade_hub.testing_cleared",count),true);
+        return count;
+    }
+
+    public static int banPlayer(CommandSourceStack source,String nickname) {
+        if(!nickname.matches("[A-Za-z0-9_]{3,16}")) {
+            source.sendFailure(Component.translatable("message.trade_hub.invalid_nickname"));
+            return 0;
+        }
+        MinecraftServer server=source.getServer();
+        TradeSavedData data=TradeSavedData.get(server);
+        String normalized=nickname.toLowerCase(Locale.ROOT);
+        Set<UUID> matchedIds=new HashSet<>();
+        for(ServerPlayer player:server.getPlayerList().getPlayers()) {
+            if(player.getGameProfile().getName().equalsIgnoreCase(nickname))matchedIds.add(player.getUUID());
+        }
+        for(TradeRecord record:data.listings.values()) {
+            if(record.ownerName.equalsIgnoreCase(nickname))matchedIds.add(record.owner);
+            if(record.leader!=null&&record.leaderName.equalsIgnoreCase(nickname))matchedIds.add(record.leader);
+        }
+        try {
+            Optional<GameProfile> cached=server.getProfileCache().get(nickname);
+            cached.ifPresent(profile->matchedIds.add(profile.getId()));
+        } catch(RuntimeException ignored) {
+        }
+        boolean newBan=data.bannedNames.add(normalized);
+        newBan|=data.bannedPlayers.addAll(matchedIds);
+        int removed=0;
+        int refundedBids=0;
+        for(TradeRecord record:new ArrayList<>(data.listings.values())) {
+            if(isBanned(data,record.owner,record.ownerName)) {
+                cancelListing(data,record);
+                removed++;
+                continue;
+            }
+            if(record.leader!=null&&matchedIds.contains(record.leader)) {
+                queue(data,record.leader,record.wanted,record.highestBid);
+                record.leader=null;
+                record.leaderName="";
+                record.highestBid=0;
+                refundedBids++;
+            }
+        }
+        data.setDirty();
+        broadcast(server);
+        for(ServerPlayer player:server.getPlayerList().getPlayers()) {
+            if(isBanned(data,player.getUUID(),player.getGameProfile().getName()))error(player,"message.trade_hub.banned");
+        }
+        int cancelled=removed;
+        int refunds=refundedBids;
+        boolean changed=newBan;
+        source.sendSuccess(()->Component.translatable(changed?"message.trade_hub.ban_success":"message.trade_hub.ban_already",nickname,cancelled,refunds),true);
+        return 1;
+    }
+
+    public static void broadcast(MinecraftServer server) {TradeNetwork.broadcast(server);}
 }

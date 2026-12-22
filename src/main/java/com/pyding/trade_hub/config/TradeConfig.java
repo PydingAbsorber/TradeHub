@@ -1,4 +1,4 @@
-package com.pyding.trade_hub;
+package com.pyding.trade_hub.config;
 
 import net.minecraftforge.common.ForgeConfigSpec;
 

@@ -1,8 +1,12 @@
 package com.pyding.trade_hub.client;
 
+import com.pyding.trade_hub.data.TradeRecord;
+import com.pyding.trade_hub.network.TradeNetwork;
+import com.pyding.trade_hub.TradeHub;
+
 import java.util.*;
 import com.mojang.authlib.GameProfile;
-import com.pyding.trade_hub.*;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.PlayerFaceRenderer;
@@ -21,7 +25,6 @@ public final class TradeScreen extends Screen {
     private final List<ItemStack> catalogResults = new ArrayList<>();
     private CompoundTag data;
     private EditBox search;
-    private EditBox wantedSearch;
     private EditBox catalogSearch;
     private EditBox offerCount;
     private EditBox wantCount;
@@ -31,9 +34,12 @@ public final class TradeScreen extends Screen {
     private boolean create;
     private boolean auction;
     private boolean catalogOpen;
-    private int scroll;
+    private int page;
+    private boolean forward;
+    private boolean previousMine;
     private int catalogScroll;
     private int slot = -1;
+    private int pointerX, pointerY;
     private int left;
     private int top;
     private int pw;
@@ -46,18 +52,47 @@ public final class TradeScreen extends Screen {
     private int catalogY;
     private int catalogW;
     private int catalogH;
-    private long modalStarted;
     private String filter = "all";
     private String lastCatalogQuery = "\u0000";
     private String noticeKey;
     private String wantedId = "minecraft:diamond";
     private long noticeStarted;
+    private long stampStarted;
+    private int stampClickX;
+    private int stampClickY;
+    private boolean stampHasClick;
+    private final Deque<StampClick> pendingStampClicks = new ArrayDeque<>();
+    private record StampClick(String successKey, int x, int y, long createdAt) {
+    }
     private UUID selected;
-    private static final ResourceLocation PAPER = texture("parchment");
-    private static final int CARD_W = 138;
-    private static final int CARD_H = 40;
-    private static final int CARD_STEP_Y = 74;
-    private static final int CARD_GAP = 24;
+    private List<TradeRecord> matches;
+    private boolean lastMine;
+    private String lastFilter;
+    private String lastQuery;
+    private long clockOffset;
+    private static final ResourceLocation COIN = new ResourceLocation(TradeHub.ID, "textures/gui/auction_coin.png");
+    private static final java.time.format.DateTimeFormatter END_TIME =
+        java.time.format.DateTimeFormatter.ofPattern("dd.MM HH:mm:ss").withZone(java.time.ZoneId.systemDefault());
+    private static final int COLUMNS = 2;
+    private int cardWidth;
+    private static final int CARD_H = 52;
+    private static final int ROW_HEIGHT = CARD_H + 4;
+    private static final int CONTROLS_HEIGHT = 120;
+    private int pageSize;
+    private int rowStep;
+    private int coinFrame;
+    private static final int INK = 0xff482830;
+    private static final int BROWN = 0xff78402c;
+    private static final int RUST = 0xffa35232;
+    private static final int PAPER = 0xffe7d5b3;
+    private static final int LIGHT = 0xffffedca;
+    private static final int EDGE = 0xffd7b594;
+    private static final int WINE = 0xffa33230;
+    private static final int GREEN = 0xff398447;
+    private static final int DARK_GREEN = 0xff276039;
+    private static final int TURN_MS = 340;
+    private long turnStarted;
+    private List<TradeRecord> previousPage = List.of();
     private static final int CATALOG_COLUMNS = 9;
     private static final int CATALOG_ROWS = 5;
     private static final int CATALOG_CELL = 22;
@@ -69,6 +104,8 @@ public final class TradeScreen extends Screen {
 
     public void applySnapshot(CompoundTag next) {
         this.data = next;
+        matches = null;
+        clockOffset = next.contains("serverTime") ? next.getLong("serverTime") - System.currentTimeMillis() : 0;
         records.clear();
         for (Tag entry : next.getList("records", Tag.TAG_COMPOUND)) {
             try {
@@ -90,11 +127,33 @@ public final class TradeScreen extends Screen {
         }
         noticeKey = key;
         noticeStarted = System.currentTimeMillis();
+        stampHasClick = false;
+        pendingStampClicks.removeIf(click -> noticeStarted - click.createdAt() > 30000);
+        if (isSuccessNotice(key)) {
+            Iterator<StampClick> iterator = pendingStampClicks.iterator();
+            while (iterator.hasNext()) {
+                StampClick click = iterator.next();
+                if (click.successKey().equals(key)) {
+                    stampClickX = click.x();
+                    stampClickY = click.y();
+                    stampHasClick = true;
+                    stampStarted = noticeStarted;
+                    iterator.remove();
+                    break;
+                }
+            }
+        } else if (!pendingStampClicks.isEmpty()) {
+            pendingStampClicks.removeFirst();
+        }
     }
 
-    private static ResourceLocation texture(String name) {
-        return new ResourceLocation(TradeHub.ID, "textures/gui/" + name + ".png");
+    private void rememberStampClick(String successKey, double mouseX, double mouseY) {
+        if (pendingStampClicks.size() >= 16) {
+            pendingStampClicks.removeFirst();
+        }
+        pendingStampClicks.addLast(new StampClick(successKey, (int) Math.round(mouseX), (int) Math.round(mouseY), System.currentTimeMillis()));
     }
+
 
     private Component tr(String name, Object... arguments) {
         return Component.translatable(name, arguments);
@@ -106,40 +165,44 @@ public final class TradeScreen extends Screen {
 
     @Override
     protected void init() {
-        pw = Math.min(640, Math.max(280, width - 12));
-        ph = Math.min(420, Math.max(240, height - 12));
+        pw = Math.min(452, width - 20) / 2 * 2;
+        ph = height - 8;
+        int first = page * pageSize;
+        int rows = Math.max(1, (ph - CONTROLS_HEIGHT) / ROW_HEIGHT);
+        pageSize = rows * COLUMNS;
+        rowStep = (ph - CONTROLS_HEIGHT) / rows;
+        page = first / pageSize;
+        turnStarted = 0;
+        previousPage = List.of();
         left = (width - pw) / 2;
         top = (height - ph) / 2;
-        modalW = Math.min(500, pw - 22);
-        modalH = Math.min(352, ph - 12);
-        modalX = left + (pw - modalW) / 2;
-        modalY = top + (ph - modalH) / 2;
-        catalogW = Math.min(330, pw - 25);
-        catalogH = Math.min(255, ph - 20);
-        catalogX = left + (pw - catalogW) / 2;
-        catalogY = top + (ph - catalogH) / 2;
-        search = field(left + 115, top + 60, pw - 227, "screen.trade_hub.search", "");
-        wantedSearch = field(modalX + modalW / 2 + 18, modalY + 76, modalW / 2 - 66, "screen.trade_hub.wanted_search", "");
-        wantedSearch.setEditable(false);
-        wantedSearch.setValue(new ItemStack(BuiltInRegistries.ITEM.get(new ResourceLocation("minecraft:diamond"))).getHoverName().getString());
-        offerCount = field(modalX + 38, modalY + 126, 100, "screen.trade_hub.amount", "1");
-        wantCount = field(modalX + modalW / 2 + 18, modalY + 126, 100, "screen.trade_hub.amount", "1");
-        duration = field(modalX + modalW / 2 + 18, modalY + 165, 100, "screen.trade_hub.duration", "60");
-        bidCount = field(left + pw - 122, top + 90, 57, "screen.trade_hub.bid", "1");
-        catalogSearch = field(catalogX + 27, catalogY + 46, catalogW - 75, "screen.trade_hub.catalog_search", "");
-        catalog.clear();
-        BuiltInRegistries.ITEM.forEach(item -> {
-            ItemStack stack = new ItemStack(item);
-            if (!stack.isEmpty()) {
-                catalog.add(stack);
-            }
+        cardWidth = pw / 2 - 29;
+        modalW = 304;
+        modalH = 232;
+        modalX = (width - modalW) / 2;
+        modalY = (height - modalH) / 2;
+        catalogW = 260;
+        catalogH = 202;
+        catalogX = (width - catalogW) / 2;
+        catalogY = (height - catalogH) / 2;
+        search = field(left + 19, top + 31, cardWidth, "screen.trade_hub.search", search == null ? "" : search.getValue());
+        search.setResponder(value -> {
+            page = 0;
+            selected = null;
+            updateVisibility();
         });
-        catalog.sort(Comparator.comparing(stack -> stack.getHoverName().getString().toLowerCase(Locale.ROOT)));
+        offerCount = field(modalX + 86, modalY + 69, 56, "screen.trade_hub.amount", offerCount == null ? "1" : offerCount.getValue());
+        wantCount = field(modalX + 236, modalY + 69, 56, "screen.trade_hub.amount", wantCount == null ? "1" : wantCount.getValue());
+        duration = field(modalX + 236, modalY + 92, 56, "screen.trade_hub.duration", duration == null ? "60" : duration.getValue());
+        bidCount = field(left + pw / 2 - 74, top + ph - 65, 62, "screen.trade_hub.bid", bidCount == null ? "1" : bidCount.getValue());
+        catalogSearch = field(catalogX + 16, catalogY + 35, 228, "screen.trade_hub.catalog_search", catalogSearch == null ? "" : catalogSearch.getValue());
         updateVisibility();
     }
 
     private EditBox field(int x, int y, int w, String key, String value) {
-        EditBox box = new EditBox(font, x, y, Math.max(32, w), 18, tr(key));
+        EditBox box = new EditBox(font, x + 4, y + 5, w - 8, 12, tr(key));
+        box.setBordered(false);
+        box.setTextColor(LIGHT);
         box.setHint(tr(key));
         box.setValue(value);
         addRenderableWidget(box);
@@ -148,24 +211,21 @@ public final class TradeScreen extends Screen {
 
     private void updateVisibility() {
         search.visible = !create;
-        wantedSearch.visible = create && !catalogOpen;
         offerCount.visible = create && !catalogOpen;
         wantCount.visible = create && !catalogOpen;
         duration.visible = create && auction && !catalogOpen;
         bidCount.visible = !create && !mine && selectedAuction() != null;
         catalogSearch.visible = create && catalogOpen;
+        if (getFocused() instanceof EditBox box && !box.visible) setFocused(null);
         if (catalogOpen) {
             setFocused(catalogSearch);
         }
     }
 
     private TradeRecord selectedAuction() {
-        if (selected != null) {
-            for (TradeRecord r : records) {
-                if (r.id.equals(selected) && r.auction) {
-                    return r;
-                }
-            }
+        if (selected == null) return null;
+        for (TradeRecord r : currentPage()) {
+            if (r.id.equals(selected) && r.auction && remaining(r) > 0) return r;
         }
         return null;
     }
@@ -199,125 +259,235 @@ public final class TradeScreen extends Screen {
         return hit(mx, my, area.x(), area.y(), area.width(), area.height());
     }
 
-    private ClickArea mineButtonArea() {
-        return new ClickArea(left + 30, top + 140, 88, 32);
+    private ClickArea tabArea(boolean personal) {
+        int w = Math.min(106, pw / 2 - 30);
+        return new ClickArea(left + 27 + (personal ? w + 4 : 0), top, w, 20);
     }
 
     private ClickArea filterButtonArea() {
-        return new ClickArea(left + 30, top + 220, 88, 32);
+        return new ClickArea(left + pw / 2 + 10, top + 30, cardWidth, 21);
     }
 
-    private ClickArea upButtonArea() {
-        return new ClickArea(left + pw - 64, top + 100, 26, 26);
+    private ClickArea previousButtonArea() {
+        return new ClickArea(left + 19, top + ph - 44, 21, 21);
     }
 
-    private ClickArea downButtonArea() {
-        return new ClickArea(left + pw - 64, top + ph - 107, 26, 26);
+    private ClickArea nextButtonArea() {
+        return new ClickArea(left + pw - 40, top + ph - 44, 21, 21);
     }
 
     private ClickArea createButtonArea() {
-        return new ClickArea(left + pw / 2 - 90, top + ph - 70, 90, 32);
+        return new ClickArea(left + pw / 2 - 10 - Math.min(106, cardWidth - 25), top + ph - 44, Math.min(106, cardWidth - 25), 21);
     }
 
     private ClickArea claimButtonArea() {
-        ClickArea createButton = createButtonArea();
-        return new ClickArea(createButton.x() + 100, createButton.y() + 1, 88, 32);
+        return new ClickArea(left + pw / 2 + 10, top + ph - 44, Math.min(106, cardWidth - 25), 21);
     }
 
     private ClickArea cardArea(int position) {
-        return new ClickArea(cardsX() + (position % 2) * (CARD_W + CARD_GAP) - 56,
-            cardsY() + (position / 2) * CARD_STEP_Y + 20, CARD_W, CARD_H);
+        return new ClickArea(left + 19 + position % COLUMNS * (pw / 2 - 9),
+            top + 54 + (rowStep - ROW_HEIGHT) / 2 + position / COLUMNS * rowStep, cardWidth, CARD_H);
     }
 
     private ClickArea toggleButtonArea(ClickArea card) {
-        return new ClickArea(card.x() + CARD_W - 12, card.y() - 2, 19, 19);
+        return new ClickArea(card.x + cardWidth - 23, card.y + 4, 19, 19);
     }
 
     private ClickArea deleteButtonArea(ClickArea card) {
-        return new ClickArea(card.x() + CARD_W - 12, card.y() + 22, 19, 19);
+        return new ClickArea(card.x + cardWidth - 23, card.y + 28, 19, 19);
     }
 
     private ClickArea bidButtonArea() {
-        return new ClickArea(cardsX() - 16, top + ph - 100, 121, 26);
-    }
-
-    private ClickArea bidSubmitButtonArea() {
-        ClickArea bidButton = bidButtonArea();
-        return new ClickArea(bidButton.x() + 190, bidButton.y() + 1, 26, 26);
+        return new ClickArea(left + pw / 2 + 10, top + ph - 66, Math.min(122, cardWidth), 19);
     }
 
     private ClickArea createCloseButtonArea() {
-        return new ClickArea(modalX + modalW - 43, modalY + 18, 25, 25);
+        return new ClickArea(modalX + 275, modalY + 7, 21, 21);
     }
 
     private ClickArea createModeButtonArea() {
-        return new ClickArea(modalX + 23, modalY + 155, 150, 30);
+        return new ClickArea(modalX + 12, modalY + 90, 108, 22);
     }
 
     private ClickArea publishButtonArea() {
-        return new ClickArea(modalX + (modalW - 164) / 2, modalY + modalH - 38, 164, 30);
+        return new ClickArea(modalX + 67, modalY + 202, 170, 22);
     }
 
     private ClickArea catalogCloseButtonArea() {
-        return new ClickArea(catalogX + catalogW - 37, catalogY + 15, 23, 23);
+        return new ClickArea(catalogX + 231, catalogY + 7, 21, 21);
     }
 
     private ClickArea catalogUpButtonArea() {
-        return new ClickArea(catalogX + catalogW - 42, catalogY + 79, 23, 23);
+        return new ClickArea(catalogX + 221, catalogY + 61, 21, 21);
     }
 
     private ClickArea catalogDownButtonArea() {
-        return new ClickArea(catalogX + catalogW - 42, catalogY + 163, 23, 23);
+        return new ClickArea(catalogX + 221, catalogY + 147, 21, 21);
     }
 
-    private void text(GuiGraphics g, Component label, int x, int y, int color) {
-        int border = 0xff2b1a10;
-        g.drawString(font, label, x - 1, y, border, false);
-        g.drawString(font, label, x + 1, y, border, false);
-        g.drawString(font, label, x, y - 1, border, false);
-        g.drawString(font, label, x, y + 1, border, false);
-        g.drawString(font, label, x, y, color, false);
+    private void label(GuiGraphics g, String value, int cx, int y, int max, int color) {
+        if (font.width(value) > max && value.chars().allMatch(Character::isDigit)) {
+            float scale = (float) max / font.width(value);
+            g.pose().pushPose();
+            g.pose().translate(cx - max / 2, y + 4 * (1 - scale), 0);
+            g.pose().scale(scale, scale, 1);
+            g.drawString(font, value, 0, 0, color, false);
+            g.pose().popPose();
+            return;
+        }
+        if (font.width(value) > max) value = font.plainSubstrByWidth(value, max - font.width("...")) + "...";
+        g.drawString(font, value, cx - font.width(value) / 2, y, color, false);
     }
 
-    private void text(GuiGraphics g, String label, int x, int y, int color) {
-        text(g, Component.literal(label), x, y, color);
+    private void rect(GuiGraphics g, int x, int y, int w, int h, int color) {
+        if (w > 0 && h > 0) g.fill(x, y, x + w, y + h, color);
     }
 
-    private void centered(GuiGraphics g, Component label, int centerX, int y, int color) {
-        text(g, label, centerX - font.width(label) / 2, y, color);
+    private void cut(GuiGraphics g, int x, int y, int w, int h, int color) {
+        rect(g, x + 2, y, w - 4, h, color);
+        rect(g, x, y + 2, w, h - 4, color);
+        rect(g, x + 1, y + 1, w - 2, h - 2, color);
     }
 
-    private void centered(GuiGraphics g, String label, int centerX, int y, int color) {
-        centered(g, Component.literal(label), centerX, y, color);
+    private void paper(GuiGraphics g, int x, int y, int w, int h) {
+        cut(g, x, y + 3, w, h - 3, 0xff42232a);
+        cut(g, x + 1, y + 1, w - 2, h - 4, 0xff87432e);
+        cut(g, x + 4, y, w - 8, h - 6, 0xffb7815f);
+        cut(g, x + 5, y, w - 10, h - 8, 0xffd7ae87);
+        cut(g, x + 6, y + 1, w - 12, h - 11, PAPER);
+        rect(g, x + 9, y + 1, w - 18, 1, LIGHT);
+        rect(g, x + 8, y + h - 8, w - 16, 1, LIGHT);
+        for (int dx : new int[]{8, w - 10}) {
+            rect(g, x + dx, y + 5, 2, 2, EDGE);
+            rect(g, x + dx, y + h - 15, 2, 2, EDGE);
+        }
     }
 
-    private int texWidth(String key) {
-        if (key.startsWith("btn_wide_")) return 196;
-        if (key.startsWith("trade_card_")) return 276;
-        return 42;
+    private void panel(GuiGraphics g, int x, int y, int w, int h, String heading) {
+        paper(g, x, y, w, h + 4);
+        rect(g, x + 16, y + 27, w - 32, 1, EDGE);
+        label(g, heading, x + w / 2, y + 13, w - 74, INK);
     }
 
-    private int texHeight(String key) {
-        if (key.startsWith("btn_wide_")) return 42;
-        if (key.startsWith("trade_card_")) return 40;
-        return 42;
+    private void inset(GuiGraphics g, int x, int y, int w, int h, boolean active) {
+        rect(g, x, y, w, h, active ? GREEN : EDGE);
+        rect(g, x + 1, y + 1, w - 2, h - 2, active ? LIGHT : 0xfff4dfba);
+        rect(g, x + 1, y + h - 1, w - 2, 1, active ? GREEN : 0xffaf7958);
     }
 
-    private void sprite(GuiGraphics g, String key, int x, int y, int w, int h) {
-        g.blit(texture(key), x, y, w, h, 0, 0, texWidth(key), texHeight(key), texWidth(key), texHeight(key));
+    private void button(GuiGraphics g, int color, String title, ClickArea a) {
+        int x = a.x, y = a.y, w = a.width, h = a.height;
+        boolean hot = color != EDGE && hit(pointerX, pointerY, a);
+        cut(g, x, y, w, h, INK);
+        cut(g, x + 1, y + 1, w - 2, h - 3, color);
+        rect(g, x + 3, y + 1, w - 6, 1, hot ? LIGHT : 0x55fff1bd);
+        if (hot) cut(g, x + 1, y + 1, w - 2, h - 3, 0x20fff1bd);
+        int cx = x + w / 2, cy = y + h / 2;
+        switch (title) {
+            case "◀", "▶" -> {
+                int direction = title.equals("◀") ? 1 : -1;
+                for (int i = 0; i < 5; i++) {
+                    rect(g, cx + (i - 2) * direction, cy - i, 1, i * 2 + 1, LIGHT);
+                }
+            }
+            case "▲", "▼" -> {
+                int direction = title.equals("▲") ? 1 : -1;
+                for (int i = 0; i < 5; i++) {
+                    rect(g, cx - i, cy + (i - 2) * direction, i * 2 + 1, 1, LIGHT);
+                }
+            }
+            case "×" -> {
+                for (int i = -3; i <= 3; i++) {
+                    rect(g, cx + i - 1, cy + i, 3, 1, LIGHT);
+                    rect(g, cx - i - 1, cy + i, 3, 1, LIGHT);
+                }
+            }
+            case "✓" -> {
+                for (int i = 0; i < 4; i++) rect(g, cx - 4 + i, cy - 1 + i, 2, 2, LIGHT);
+                for (int i = 0; i < 6; i++) rect(g, cx - 2 + i, cy + 2 - i, 2, 2, LIGHT);
+            }
+            case "–" -> rect(g, cx - 4, cy - 1, 9, 3, LIGHT);
+            default -> label(g, title, cx, cy - 4, w - 8, LIGHT);
+        }
     }
 
-    private void sprite(GuiGraphics g, String key, ClickArea area) {
-        sprite(g, key, area.x(), area.y(), area.width(), area.height());
+    private void tab(GuiGraphics g, boolean personal) {
+        ClickArea a = tabArea(personal);
+        boolean active = personal == mine;
+        int y = a.y + (active ? 0 : 3);
+        cut(g, a.x, y, a.width, 20, INK);
+        cut(g, a.x + 1, y + 1, a.width - 2, 19, active ? GREEN : hit(pointerX, pointerY, a) ? RUST : BROWN);
+        rect(g, a.x + 3, y + 1, a.width - 6, 1, 0x55fff1bd);
+        label(g, ts(personal ? "screen.trade_hub.mine" : "screen.trade_hub.public"), a.x + a.width / 2, y + 7, a.width - 8, LIGHT);
     }
 
-    private void button(GuiGraphics g, String key, Component label, int x, int y, int w, int h) {
-        sprite(g, key, x, y, w, h);
-        centered(g, label, x + w / 2, y + (h - 8) / 2, 0xff2b4750);
+    // Coordinates in the reference's four-pixel grid. Only plain strips stretch.
+    private static final ResourceLocation LEDGER = new ResourceLocation(TradeHub.ID, "textures/gui/ledger.png");
+    private static final int[] BOOK_X = {0, 68, 69, 199, 200, 259, 269};
+    private static final int[] BOOK_Y = {0, 22, 23, 121, 122, 163};
+
+    private void book(GuiGraphics g) {
+        tab(g, false);
+        tab(g, true);
+        int cx = left + pw / 2, right = left + pw;
+        int y = top + 20, bottom = top + ph + 3;
+        int middle = (y + bottom - 98) / 2;
+        int[] xs = {left, left + 68, cx - 65, cx + 65, right - 68, right - 9, right + 1};
+        int[] ys = {y, y + 22, middle, middle + 98, bottom - 41, bottom};
+        for (int j = 0; j < ys.length - 1; j++) {
+            for (int i = 0; i < xs.length - 1; i++) {
+                // Use a plain strip of the binding for the right edge between the corners.
+                int sourceHeight = BOOK_X[i] == 259 && BOOK_Y[j] == 23 ? 1 : BOOK_Y[j + 1] - BOOK_Y[j];
+                g.blit(LEDGER, xs[i], ys[j], xs[i + 1] - xs[i], ys[j + 1] - ys[j],
+                    176 + BOOK_X[i] * 4, 144 + BOOK_Y[j] * 4,
+                    (BOOK_X[i + 1] - BOOK_X[i]) * 4, sourceHeight * 4, 1396, 832);
+            }
+        }
     }
 
-    private void button(GuiGraphics g, String key, Component label, ClickArea area) {
-        button(g, key, label, area.x(), area.y(), area.width(), area.height());
+    private void turnPage(GuiGraphics g, long elapsed) {
+        int cx = left + pw / 2, y = top + 21, h = ph - 38;
+        double t = elapsed / (double) TURN_MS;
+        int direction = forward ? 1 : -1;
+        int reach = (int) ((pw / 2 - 7) * Math.cos(Math.PI * t)) * direction;
+        int lift = (int) (Math.sin(Math.PI * t) * 17);
+        int oldX = forward ? left + 19 : cx + 9;
+        int oldRight = forward ? cx - 9 : left + pw - 19;
+        int startX = forward ? oldX : Math.max(oldX, cx + reach);
+        int endX = forward ? Math.min(oldRight, cx + reach) : oldRight;
+        if (endX > startX) {
+            g.enableScissor(startX, top + 53, endX, top + ph - 69);
+            g.pose().pushPose();
+            g.pose().translate(0, 0, 180);
+            rect(g, startX, top + 53, endX - startX, ph - 122, PAPER);
+            for (int i = forward ? 0 : 1; i < previousPage.size(); i += 2) {
+                drawCard(g, previousPage.get(i), cardArea(i), -1, -1, previousMine);
+            }
+            g.pose().popPose();
+            g.disableScissor();
+        }
+        g.pose().pushPose();
+        g.pose().translate(0, 0, 480);
+        int landing = t > 0.5 ? (int) (reach * (2 * t - 1) * (2 * t - 1)) : 0;
+        for (int i = 0; i < 24; i++) {
+            int start = landing + (reach - landing) * i / 24;
+            int end = landing + (reach - landing) * (i + 1) / 24;
+            int x = cx + Math.min(start, end), w = Math.abs(end - start);
+            int rise = lift * i / 24;
+            int shade = i < 3 ? EDGE : i < 9 ? 0xffdfbf96 : i < 20 ? PAPER : LIGHT;
+            rect(g, x, y - rise, w, h + rise / 2, shade);
+            rect(g, x, y - rise, w, 1, EDGE);
+            rect(g, x, y + h - rise + rise / 2, w, 1, EDGE);
+        }
+        rect(g, cx + reach, y - lift, 2, h + lift / 2, 0xffac7650);
+        g.pose().popPose();
+    }
+
+
+    private boolean isSuccessNotice(String key) {
+        return "message.trade_hub.created".equals(key)
+            || "message.trade_hub.traded".equals(key)
+            || "message.trade_hub.bid_placed".equals(key);
     }
 
     private ResourceLocation face(TradeRecord record) {
@@ -341,11 +511,16 @@ public final class TradeScreen extends Screen {
     }
 
     private List<TradeRecord> filtered() {
+        String raw = search.getValue();
+        if (matches != null && mine == lastMine && filter.equals(lastFilter) && raw.equals(lastQuery)) return matches;
+        lastMine = mine;
+        lastFilter = filter;
+        lastQuery = raw;
         List<TradeRecord> result = new ArrayList<>();
-        String query = search.getValue().trim().toLowerCase(Locale.ROOT);
+        String query = raw.trim().toLowerCase(Locale.ROOT);
         UUID self = data.hasUUID("self") ? data.getUUID("self") : new UUID(0, 0);
         for (TradeRecord record : records) {
-            if (mine && !record.owner.equals(self)) continue;
+            if (mine != record.owner.equals(self)) continue;
             if (!mine && !record.enabled) continue;
             if (filter.equals("auction") && !record.auction) continue;
             if (filter.equals("trade") && record.auction) continue;
@@ -354,103 +529,146 @@ public final class TradeScreen extends Screen {
                 && (query.startsWith("@") || !record.ownerName.toLowerCase(Locale.ROOT).contains(query))) continue;
             result.add(record);
         }
-        return result;
+        matches = result;
+        return matches;
     }
 
-    private int cardsX() {
-        int contentStart = left + 160;
-        int contentEnd = left + pw - 42;
-        int gridWidth = CARD_W * 2 + CARD_GAP;
-        return contentStart + Math.max(0, (contentEnd - contentStart - gridWidth) / 2);
+    private int pageCount() {
+        return Math.max(1, (filtered().size() + pageSize - 1) / pageSize);
     }
 
-    private int cardsY() {
-        return top + 93;
+    private List<TradeRecord> currentPage() {
+        List<TradeRecord> list = filtered();
+        page = Math.min(page, pageCount() - 1);
+        int first = page * pageSize;
+        return list.subList(first, Math.min(first + pageSize, list.size()));
     }
 
-    private int visibleRows() {
-        return Math.max(1, (ph - 169) / CARD_STEP_Y);
+    private void startTurn(boolean toRight) {
+        previousPage = List.copyOf(currentPage());
+        previousMine = mine;
+        forward = toRight;
+        turnStarted = System.currentTimeMillis();
+        selected = null;
+        setFocused(null);
+        playClick();
     }
 
-    private int maxScroll() {
-        return Math.max(0, (filtered().size() + 1) / 2 - visibleRows());
+    private void changePage(int delta) {
+        int target = page + delta;
+        if (target < 0 || target >= pageCount()) return;
+        startTurn(delta > 0);
+        page = target;
+        updateVisibility();
     }
 
-    private void drawCard(GuiGraphics g, TradeRecord record, int x, int y, int mx, int my) {
-        boolean enough = available(record.wanted) >= (record.auction ? Math.max(record.wantedCount, record.highestBid + 1) : record.wantedCount);
-        String textureKey = enough ? "trade_card_green" : "trade_card_orange";
-        sprite(g, textureKey, x, y, CARD_W, CARD_H);
-        if (record.id.equals(selected)) {
-            g.renderOutline(x + 2, y + 2, CARD_W - 6, CARD_H - 6, 0xfffcf2d4);
+    private long remaining(TradeRecord record) {
+        return Math.max(0, record.endsAt - System.currentTimeMillis() - clockOffset);
+    }
+
+    private static String twoDigits(long n) {
+        return n < 10 ? "0" + n : Long.toString(n);
+    }
+
+    private static String countdown(long millis) {
+        long seconds = (millis + 999) / 1000;
+        return twoDigits(seconds / 3600) + ":" + twoDigits(seconds / 60 % 60) + ":" + twoDigits(seconds % 60);
+    }
+
+    private void drawCard(GuiGraphics g, TradeRecord record, ClickArea card, int mx, int my, boolean personal) {
+        int x = card.x, y = card.y, w = cardWidth - (personal ? 23 : 0);
+        int price = record.auction ? Math.max(record.wantedCount, record.highestBid + 1) : record.wantedCount;
+        boolean enough = available(record.wanted) >= price;
+        boolean chosen = record.id.equals(selected);
+        boolean hot = hit(mx, my, card);
+        if (chosen || hot) cut(g, x, y, cardWidth, CARD_H, chosen ? 0xffc8d4ae : LIGHT);
+        rect(g, x, y + CARD_H - 1, cardWidth, 1, chosen ? GREEN : EDGE);
+        int mid = x + w / 2;
+        int leftItem = x + 5, rightItem = x + w - 21;
+        inset(g, leftItem - 3, y + 7, 22, 22, false);
+        inset(g, rightItem - 3, y + 7, 22, 22, false);
+        g.renderItem(record.wanted, leftItem, y + 10);
+        g.renderItem(record.offered, rightItem, y + 10);
+        int current = record.auction ? Math.max(record.highestBid, record.wantedCount) : record.wantedCount;
+        int space = w / 2 - 33;
+        label(g, String.valueOf(current), x + 24 + space / 2, y + 14, space, enough || personal ? DARK_GREEN : WINE);
+        label(g, String.valueOf(record.offeredCount), x + w - 24 - space / 2, y + 14, space, INK);
+        if (record.auction) {
+            g.blit(COIN, mid - 8, y + 10, coinFrame * 16, 0, 16, 16, 80, 16);
+        } else {
+            label(g, "→", mid, y + 14, 18, BROWN);
         }
-        int leftItemX = x + 29;
-        int rightItemX = x + 109;
-        int itemY = y + 10;
-        g.renderItem(record.wanted, leftItemX, itemY);
-        g.renderItem(record.offered, rightItemX, itemY);
-        sprite(g, record.auction ? "icon_auction" : "icon_trade", x + 56, y + 6, 26, 26);
-        String wantQuantity = String.valueOf(record.auction ? Math.max(record.highestBid, record.wantedCount) : record.wantedCount);
-        String offerQuantity = String.valueOf(record.offeredCount);
-        text(g, wantQuantity, leftItemX - 4 - font.width(wantQuantity), y + 14, 0xffffffff);
-        text(g, offerQuantity, rightItemX - 4 - font.width(offerQuantity), y + 14, 0xffffffff);
-        int headX = x + (CARD_W - 18) / 2;
-        int headY = y + CARD_H - 9;
-        PlayerFaceRenderer.draw(g, face(record), headX, headY, 18);
-        centered(g, record.ownerName, x + CARD_W / 2, headY + 20, 0xfff9ead6);
-        if (mine) {
-            ClickArea card = new ClickArea(x, y, CARD_W, CARD_H);
-            sprite(g, record.enabled ? "icon_toggle_on" : "icon_toggle_off", toggleButtonArea(card));
-            sprite(g, "icon_delete", deleteButtonArea(card));
+        int nameArea = w;
+        long time = remaining(record);
+        if (record.auction) {
+            String timer = countdown(time);
+            int timerWidth = font.width(timer);
+            nameArea -= timerWidth + 10;
+            g.drawString(font, timer, x + w - timerWidth - 4, y + 36, time <= 60000 ? WINE : DARK_GREEN, false);
         }
-        if (hit(mx, my, leftItemX, itemY, 16, 16)) {
-            g.renderTooltip(font, record.wanted, mx, my);
+        int nameWidth = Math.min(nameArea - 17, font.width(record.ownerName));
+        PlayerFaceRenderer.draw(g, face(record), x + (nameArea - nameWidth) / 2 - 10, y + 36, 8);
+        label(g, record.ownerName, x + nameArea / 2 + 2, y + 36, nameArea - 17, BROWN);
+        if (record.auction && (hit(mx, my, mid - 8, y + 9, 16, 16) || hit(mx, my, x + nameArea, y + 32, w - nameArea, 16))) {
+            String end = END_TIME.format(java.time.Instant.ofEpochMilli(record.endsAt));
+            g.renderTooltip(font, tr(time == 0 ? "screen.trade_hub.ended" : "screen.trade_hub.ends", end), mx, my);
         }
-        if (hit(mx, my, rightItemX, itemY, 16, 16)) {
-            g.renderTooltip(font, record.offered, mx, my);
+        if (personal) {
+            button(g, record.enabled ? GREEN : BROWN, record.enabled ? "✓" : "–", toggleButtonArea(card));
+            button(g, WINE, "×", deleteButtonArea(card));
+            if (hit(mx, my, deleteButtonArea(card))) g.renderTooltip(font, tr("selectWorld.delete"), mx, my);
+            if (hit(mx, my, toggleButtonArea(card))) g.renderTooltip(font, tr(record.enabled ? "options.on" : "options.off"), mx, my);
+        }
+        if (hit(mx, my, leftItem, y + 10, 16, 16)) g.renderTooltip(font, record.wanted, mx, my);
+        if (hit(mx, my, rightItem, y + 10, 16, 16)) g.renderTooltip(font, record.offered, mx, my);
+        if (!record.auction && hit(mx, my, mid - 8, y + 9, 16, 16)) {
+            g.renderTooltip(font, tr("screen.trade_hub.mode.trade"), mx, my);
         }
     }
 
     private void renderMain(GuiGraphics g, int mx, int my) {
-        button(g, mine ? "btn_wide_green" : "btn_wide_blue", tr("screen.trade_hub.mine"), mineButtonArea());
-        text(g, tr("screen.trade_hub.mine_count", data.getInt("mine"), data.getInt("limit")), left + 34, top + 120, 0xffffffff);
-        button(g, "btn_wide_blue", tr("screen.trade_hub.filter." + filter), filterButtonArea());
-        List<TradeRecord> list = filtered();
-        scroll = Math.min(scroll, maxScroll());
-        for (int index = scroll * 2; index < Math.min(list.size(), (scroll + visibleRows()) * 2); index++) {
-            int position = index - scroll * 2;
-            ClickArea card = cardArea(position);
-            drawCard(g, list.get(index), card.x(), card.y(), mx, my);
+        book(g);
+        button(g, BROWN, ts("screen.trade_hub.filter." + filter), filterButtonArea());
+        List<TradeRecord> list = currentPage();
+        if (selected != null && selectedAuction() == null) {
+            selected = null;
+            updateVisibility();
         }
-        sprite(g, "icon_up", upButtonArea());
-        sprite(g, "icon_down", downButtonArea());
-        button(g, "btn_wide_green", tr("screen.trade_hub.create"), createButtonArea());
-        button(g, "btn_wide_orange", tr("screen.trade_hub.claim", data.getInt("mail")), claimButtonArea());
-        TradeRecord selectedRecord = selectedAuction();
-        if (selectedRecord != null && !mine) {
-            ClickArea bidButton = bidButtonArea();
-            button(g, "btn_wide_orange", tr("screen.trade_hub.place_bid"), bidButton);
-            bidCount.setX(bidButton.x() + 127);
-            bidCount.setY(bidButton.y() + 4);
-            sprite(g, "icon_add", bidSubmitButtonArea());
+        for (int i = 0; i < list.size(); i++) {
+            drawCard(g, list.get(i), cardArea(i), mx, my, mine);
+        }
+        if (list.isEmpty()) {
+            label(g, ts("screen.trade_hub.catalog_count", 0), left + pw / 4, top + ph / 2, cardWidth, INK);
+        }
+        int pages = pageCount();
+        button(g, page > 0 ? BROWN : EDGE, "◀", previousButtonArea());
+        button(g, page + 1 < pages ? BROWN : EDGE, "▶", nextButtonArea());
+        button(g, GREEN, ts("screen.trade_hub.create"), createButtonArea());
+        button(g, BROWN, ts("screen.trade_hub.claim", data.getInt("mail")), claimButtonArea());
+        int pageLabelWidth = bidCount.visible ? cardWidth - 68 : cardWidth;
+        label(g, (page + 1) + " / " + pages, left + 19 + pageLabelWidth / 2, top + ph - 60, pageLabelWidth, BROWN);
+        if (bidCount.visible) {
+            button(g, GREEN, ts("screen.trade_hub.place_bid"), bidButtonArea());
+        } else {
+            label(g, ts("screen.trade_hub.mine_count", data.getInt("mine"), data.getInt("limit")), left + 3 * pw / 4, top + ph - 60, cardWidth, BROWN);
         }
     }
 
     private void drawInventory(GuiGraphics g, int mx, int my) {
-        int invX = modalX + 25;
-        int invY = modalY + 212;
+        int invX = modalX + 67;
+        int invY = modalY + 121;
         if (minecraft == null || minecraft.player == null) return;
         for (int row = 0; row < 4; row++) {
             for (int col = 0; col < 9; col++) {
                 int index = row == 3 ? col : 9 + row * 9 + col;
                 int x = invX + col * 19;
                 int y = invY + row * 19;
-                g.fill(x, y, x + 18, y + 18, index == slot ? 0xff80d861 : 0xff51301c);
-                g.fill(x + 1, y + 1, x + 17, y + 17, 0xffd7b887);
+                inset(g, x, y, 18, 18, index == slot || hit(mx, my, x, y, 18, 18));
                 ItemStack item = minecraft.player.getInventory().getItem(index);
                 if (!item.isEmpty()) {
                     g.renderItem(item, x + 1, y + 1);
                     g.renderItemDecorations(font, item, x + 1, y + 1);
-                    if (hit(mx, my, x, y, 18, 18) && !catalogOpen) {
+                    if (hit(mx, my, x, y, 18, 18)) {
                         g.renderTooltip(font, item, mx, my);
                     }
                 }
@@ -458,34 +676,32 @@ public final class TradeScreen extends Screen {
         }
     }
 
+    private ClickArea wantedArea() {
+        return new ClickArea(modalX + 160, modalY + 44, 132, 21);
+    }
+
     private void renderCreate(GuiGraphics g, int mx, int my) {
-        g.fill(0, 0, width, height, 0x8c000000);
-        float t = Math.min(1f, (System.currentTimeMillis() - modalStarted) / 200f);
-        int animateH = Math.round(modalH * (0.88f + t * 0.12f));
-        int animateY = modalY + (modalH - animateH) / 2;
-        g.blit(PAPER, modalX, animateY, modalW, animateH, 0, 0, 1024, 1024, 1024, 1024);
-        centered(g, tr("screen.trade_hub.create_title"), modalX + modalW / 2, modalY + 20, 0xffffffff);
-        sprite(g, "icon_close", createCloseButtonArea());
-        int leftCenter = modalX + 90;
-        int rightCenter = modalX + modalW / 2 + 18 + (modalW / 2 - 66) / 2;
-        centered(g, tr("screen.trade_hub.your_item"), leftCenter, modalY + 57, 0xffffffff);
-        centered(g, tr("screen.trade_hub.wanted_item"), rightCenter, modalY + 57, 0xffffffff);
-        sprite(g, "icon_filter", modalX + modalW - 47, modalY + 75, 22, 22);
-        centered(g, tr("screen.trade_hub.amount"), modalX + 38 + 50, modalY + 112, 0xffffffff);
-        centered(g, tr("screen.trade_hub.amount"), modalX + modalW / 2 + 68, modalY + 112, 0xffffffff);
-        button(g, auction ? "btn_wide_orange" : "btn_wide_green", tr(auction ? "screen.trade_hub.mode.auction" : "screen.trade_hub.mode.trade"), createModeButtonArea());
-        if (auction) {
-            centered(g, tr("screen.trade_hub.duration"), modalX + modalW / 2 + 68, modalY + 150, 0xffffffff);
-        }
-        text(g, tr("screen.trade_hub.select_item"), modalX + 25, modalY + 196, 0xffffffff);
+        int x = modalX, y = modalY;
+        panel(g, x, y, modalW, modalH, ts("screen.trade_hub.create_title"));
+        button(g, WINE, "×", createCloseButtonArea());
+        label(g, ts("screen.trade_hub.your_item"), x + 77, y + 33, 130, INK);
+        label(g, ts("screen.trade_hub.wanted_item"), x + 226, y + 33, 132, INK);
+        ItemStack item = slot < 0 || minecraft.player == null ? ItemStack.EMPTY : minecraft.player.getInventory().getItem(slot);
+        inset(g, x + 12, y + 44, 130, 21, false);
+        if (!item.isEmpty()) g.renderItem(item, x + 15, y + 46);
+        if (item.isEmpty() && hit(mx, my, x + 12, y + 44, 130, 21)) g.renderTooltip(font, tr("screen.trade_hub.select_item"), mx, my);
+        label(g, item.isEmpty() ? "↓" : item.getHoverName().getString(), x + 86, y + 51, 103, INK);
+        ItemStack wanted = new ItemStack(BuiltInRegistries.ITEM.get(new ResourceLocation(wantedId)));
+        button(g, BROWN, "", wantedArea());
+        g.renderItem(wanted, x + 171, y + 46);
+        label(g, wanted.getHoverName().getString(), x + 234, y + 51, 90, LIGHT);
+        label(g, ts("screen.trade_hub.amount"), x + 47, y + 74, 70, INK);
+        label(g, ts("screen.trade_hub.amount"), x + 196, y + 74, 70, INK);
+        button(g, auction ? GREEN : BROWN, ts(auction ? "screen.trade_hub.mode.auction" : "screen.trade_hub.mode.trade") + " ↔", createModeButtonArea());
+        if (auction) label(g, ts("screen.trade_hub.duration"), x + 178, y + 97, 110, INK);
+        g.fill(x + 12, y + 115, x + 292, y + 116, EDGE);
         drawInventory(g, mx, my);
-        button(g, "btn_wide_green", tr("screen.trade_hub.publish"), publishButtonArea());
-        if (slot >= 0 && minecraft != null && minecraft.player != null) {
-            ItemStack item = minecraft.player.getInventory().getItem(slot);
-            if (!item.isEmpty()) {
-                text(g, item.getHoverName(), modalX + 205, modalY + 196, 0xffffffff);
-            }
-        }
+        button(g, GREEN, ts("screen.trade_hub.publish"), publishButtonArea());
     }
 
     private void filterCatalog() {
@@ -505,15 +721,12 @@ public final class TradeScreen extends Screen {
         return Math.max(0, (catalogResults.size() + CATALOG_COLUMNS - 1) / CATALOG_COLUMNS - CATALOG_ROWS);
     }
 
-    private void renderCatalog(GuiGraphics g, int mx, int my, float delta) {
-        g.fill(0, 0, width, height, 0xa8000000);
-        g.blit(PAPER, catalogX, catalogY, catalogW, catalogH, 0, 0, 1024, 1024, 1024, 1024);
-        centered(g, tr("screen.trade_hub.catalog_title"), catalogX + catalogW / 2, catalogY + 22, 0xffffffff);
-        sprite(g, "icon_close", catalogCloseButtonArea());
-        catalogSearch.render(g, mx, my, delta);
+    private void renderCatalog(GuiGraphics g, int mx, int my) {
+        panel(g, catalogX, catalogY, catalogW, catalogH, ts("screen.trade_hub.catalog_title"));
+        button(g, WINE, "×", catalogCloseButtonArea());
         filterCatalog();
-        int startX = catalogX + (catalogW - CATALOG_COLUMNS * CATALOG_CELL) / 2;
-        int startY = catalogY + 77;
+        int startX = catalogX + 16;
+        int startY = catalogY + 61;
         for (int visibleIndex = 0; visibleIndex < CATALOG_ROWS * CATALOG_COLUMNS; visibleIndex++) {
             int actual = (catalogScroll * CATALOG_COLUMNS) + visibleIndex;
             if (actual >= catalogResults.size()) break;
@@ -522,64 +735,109 @@ public final class TradeScreen extends Screen {
             int x = startX + col * CATALOG_CELL;
             int y = startY + row * CATALOG_CELL;
             boolean hovered = hit(mx, my, x, y, 20, 20);
-            g.fill(x, y, x + 20, y + 20, hovered ? 0xff72cdec : 0xff66462c);
-            g.fill(x + 1, y + 1, x + 19, y + 19, 0xffe0c495);
+            inset(g, x, y, 20, 20, hovered);
             ItemStack stack = catalogResults.get(actual);
             g.renderItem(stack, x + 2, y + 2);
             if (hovered) {
                 g.renderTooltip(font, stack, mx, my);
             }
         }
-        sprite(g, "icon_up", catalogUpButtonArea());
-        sprite(g, "icon_down", catalogDownButtonArea());
-        centered(g, tr("screen.trade_hub.catalog_count", catalogResults.size()), catalogX + catalogW / 2, catalogY + catalogH - 31, 0xffffffff);
+        button(g, BROWN, "▲", catalogUpButtonArea());
+        button(g, BROWN, "▼", catalogDownButtonArea());
+        label(g, ts("screen.trade_hub.catalog_count", catalogResults.size()), catalogX + catalogW / 2, catalogY + 181, 220, INK);
     }
 
-    private void renderNotice(GuiGraphics g) {
-        if (noticeKey == null) return;
-        long elapsed = System.currentTimeMillis() - noticeStarted;
-        if (elapsed > 4500) {
-            noticeKey = null;
-            return;
-        }
-        int widthBox = Math.min(340, Math.max(190, width - 24));
-        int x = (width - widthBox) / 2;
-        int y = Math.max(5, top + 8) + (int) Math.max(0, 12 - elapsed / 12);
-        java.util.List<net.minecraft.util.FormattedCharSequence> lines = font.split(tr(noticeKey), widthBox - 26);
-        int heightBox = 15 + lines.size() * 12;
-        boolean success = "message.trade_hub.created".equals(noticeKey);
+    private void renderStampEffect(GuiGraphics g) {
+        if (!stampHasClick) return;
+        long ms = System.currentTimeMillis() - stampStarted;
+        if (ms >= 900) return;
+        int x = Math.max(14, Math.min(width - 14, stampClickX));
+        int y = Math.max(28, Math.min(height - 14, stampClickY));
         g.pose().pushPose();
-        g.pose().translate(0, 0, 450);
-        g.fill(x, y, x + widthBox, y + heightBox, 0xff45241b);
-        g.fill(x + 2, y + 2, x + widthBox - 2, y + heightBox - 2, success ? 0xff59974d : 0xffbb5340);
-        for (int i = 0; i < lines.size(); i++) {
-            net.minecraft.util.FormattedCharSequence line = lines.get(i);
-            int textX = (width - font.width(line)) / 2;
-            int textY = y + 8 + i * 12;
-            int border = 0xff2b1a10;
-            g.drawString(font, line, textX - 1, textY, border, false);
-            g.drawString(font, line, textX + 1, textY, border, false);
-            g.drawString(font, line, textX, textY - 1, border, false);
-            g.drawString(font, line, textX, textY + 1, border, false);
-            g.drawString(font, line, textX, textY, 0xffffffff, false);
+        g.pose().translate(0, 0, 470);
+        if (ms >= 120) {
+            cut(g, x - 8, y - 8, 16, 17, 0xff67222a);
+            cut(g, x - 9, y - 6, 18, 12, WINE);
+            cut(g, x - 7, y - 7, 14, 14, 0xffce4935);
+            cut(g, x - 6, y - 6, 12, 12, WINE);
+            for (int i = 0; i < 4; i++) rect(g, x - 4 + i, y + i - 1, 2, 2, LIGHT);
+            for (int i = 0; i < 6; i++) rect(g, x - 1 + i, y + 2 - i, 2, 2, LIGHT);
+            if (ms < 340) {
+                int d = 10 + (int) ((ms - 120) / 45);
+                for (int side : new int[]{-1, 1}) {
+                    rect(g, x + d * side, y - 5, 2, 2, RUST);
+                    rect(g, x + (d - 2) * side, y + 7, 2, 2, RUST);
+                }
+            }
+        }
+        if (ms < 260) {
+            int base = y + 3 - (int) Math.max(0, Math.max(120 - ms, ms - 165) / 5);
+            cut(g, x - 3, base - 15, 6, 11, INK);
+            cut(g, x - 5, base - 21, 10, 10, INK);
+            cut(g, x - 4, base - 20, 8, 8, RUST);
+            rect(g, x - 2, base - 19, 3, 2, EDGE);
+            cut(g, x - 10, base - 7, 20, 8, INK);
+            rect(g, x - 9, base - 5, 18, 3, 0xffdb9443);
+            rect(g, x - 8, base - 5, 5, 1, LIGHT);
         }
         g.pose().popPose();
     }
 
+
+    private void renderNotice(GuiGraphics g) {
+
+        if (noticeKey == null) return;
+        long elapsed = System.currentTimeMillis() - noticeStarted;
+        if (elapsed > 2200) {
+            noticeKey = null;
+            return;
+        }
+        int widthBox = catalogOpen ? catalogW - 64 : create ? modalW - 64 : pw - 16;
+        int x = (width - widthBox) / 2;
+        var lines = font.split(tr(noticeKey), widthBox - 18);
+        int heightBox = Math.max(23, lines.size() * 10 + 6);
+        int y = Math.max(0, (catalogOpen ? catalogY : create ? modalY : top) + 28 - heightBox);
+        g.pose().pushPose();
+        g.pose().translate(0, 0, 450);
+        g.fill(x, y, x + widthBox, y + heightBox, isSuccessNotice(noticeKey) ? GREEN : WINE);
+        g.renderOutline(x + 2, y + 2, widthBox - 4, heightBox - 4, EDGE);
+        for (int i = 0; i < lines.size(); i++) {
+            var line = lines.get(i);
+            g.drawString(font, line, (width - font.width(line)) / 2, y + (heightBox - lines.size() * 10) / 2 + i * 10 + 1, LIGHT, false);
+        }
+        g.pose().popPose();
+        renderStampEffect(g);
+    }
+
     @Override
     public void render(GuiGraphics g, int mx, int my, float delta) {
+
+        // La Red Games' original loop has five frames at 80 ms each.
+        coinFrame = (int) (net.minecraft.Util.getMillis() / 80 % 5);
+        pointerX = mx;
+        pointerY = my;
         renderBackground(g);
-        g.blit(PAPER, left, top, pw, ph, 0, 0, 1024, 1024, 1024, 1024);
-        centered(g, title, left + pw / 2, top + 16, 0xffffffff);
-        if (!create) {
-            renderMain(g, mx, my);
-        } else {
-            renderCreate(g, mx, my);
+        if (catalogOpen) renderCatalog(g, mx, my);
+        else if (create) renderCreate(g, mx, my);
+        else if (System.currentTimeMillis() - turnStarted < TURN_MS) renderMain(g, -1, -1);
+        else renderMain(g, mx, my);
+        for (EditBox box : List.of(search, catalogSearch, offerCount, wantCount, duration, bidCount)) {
+            if (!box.visible) continue;
+            int x = box.getX() - 4, y = box.getY() - 5, w = box.getWidth() + 8;
+            if (box.isFocused()) {
+                rect(g, x, y, w, 18, GREEN);
+                rect(g, x + 1, y + 1, w - 2, 16, INK);
+                box.render(g, mx, my, delta);
+            } else {
+                inset(g, x, y, w, 18, false);
+                boolean empty = box.getValue().isEmpty();
+                String value = empty ? box.getMessage().getString() : box.getValue();
+                g.drawString(font, font.plainSubstrByWidth(value, box.getWidth()), box.getX(), box.getY(), empty ? BROWN : INK, false);
+            }
         }
-        super.render(g, mx, my, delta);
-        if (catalogOpen) {
-            renderCatalog(g, mx, my, delta);
-        }
+        long elapsed = System.currentTimeMillis() - turnStarted;
+        if (!create && elapsed < TURN_MS) turnPage(g, elapsed);
+        else previousPage = List.of();
         renderNotice(g);
     }
 
@@ -597,6 +855,15 @@ public final class TradeScreen extends Screen {
     }
 
     private void openCatalog() {
+        if (catalog.isEmpty()) {
+            BuiltInRegistries.ITEM.forEach(item -> {
+                ItemStack stack = new ItemStack(item);
+                if (!stack.isEmpty()) {
+                    catalog.add(stack);
+                }
+            });
+            catalog.sort(Comparator.comparing(stack -> stack.getHoverName().getString().toLowerCase(Locale.ROOT)));
+        }
         catalogOpen = true;
         catalogScroll = 0;
         lastCatalogQuery = "\u0000";
@@ -620,17 +887,13 @@ public final class TradeScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mx, double my, double amount) {
+        if (System.currentTimeMillis() - turnStarted < TURN_MS) return true;
         if (catalogOpen) {
             filterCatalog();
             catalogScroll = Math.max(0, Math.min(maxCatalogScroll(), catalogScroll - (int) Math.signum(amount)));
             return true;
         }
-        if (create) return true;
-        if (hit(mx, my, left + 156, top + 84, pw - 196, ph - 144)) {
-            scroll = Math.max(0, Math.min(maxScroll(), scroll - (int) Math.signum(amount)));
-            return true;
-        }
-        return super.mouseScrolled(mx, my, amount);
+        return false;
     }
 
     private boolean catalogClick(double mx, double my) {
@@ -639,8 +902,8 @@ public final class TradeScreen extends Screen {
             closeCatalog();
             return true;
         }
-        int startX = catalogX + (catalogW - CATALOG_COLUMNS * CATALOG_CELL) / 2;
-        int startY = catalogY + 77;
+        int startX = catalogX + 16;
+        int startY = catalogY + 61;
         if (hit(mx, my, catalogUpButtonArea())) {
             playClick();
             catalogScroll = Math.max(0, catalogScroll - 1);
@@ -662,7 +925,6 @@ public final class TradeScreen extends Screen {
                 ItemStack selectedItem = catalogResults.get(actual);
                 ResourceLocation id = BuiltInRegistries.ITEM.getKey(selectedItem.getItem());
                 wantedId = id.toString();
-                wantedSearch.setValue(selectedItem.getHoverName().getString());
                 closeCatalog();
                 return true;
             }
@@ -676,7 +938,7 @@ public final class TradeScreen extends Screen {
             closeCreate();
             return true;
         }
-        if (hit(mx, my, modalX + modalW / 2 + 10, modalY + 69, modalW / 2 - 34, 32)) {
+        if (hit(mx, my, wantedArea())) {
             playClick();
             openCatalog();
             return true;
@@ -687,8 +949,8 @@ public final class TradeScreen extends Screen {
             updateVisibility();
             return true;
         }
-        int invX = modalX + 25;
-        int invY = modalY + 212;
+        int invX = modalX + 67;
+        int invY = modalY + 121;
         for (int row = 0; row < 4; row++) {
             for (int col = 0; col < 9; col++) {
                 if (hit(mx, my, invX + col * 19, invY + row * 19, 18, 18)) {
@@ -712,6 +974,7 @@ public final class TradeScreen extends Screen {
             } else if (auction && number(duration.getValue(), 0) <= 0) {
                 showNotice("message.trade_hub.invalid_duration");
             } else {
+                rememberStampClick("message.trade_hub.created", mx, my);
                 action("create", new UUID(0, 0), number(offerCount.getValue(), 0));
             }
             return true;
@@ -721,11 +984,14 @@ public final class TradeScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mx, double my, int button) {
+        if (System.currentTimeMillis() - turnStarted < TURN_MS) return true;
         if (button != 0) return super.mouseClicked(mx, my, button);
-        if (catalogOpen) {
-            if (hit(mx, my, catalogSearch.getX(), catalogSearch.getY(), catalogSearch.getWidth(), 18)) {
-                return super.mouseClicked(mx, my, button);
+        for (EditBox box : List.of(search, catalogSearch, offerCount, wantCount, duration, bidCount)) {
+            if (box.visible && hit(mx, my, box.getX() - 4, box.getY() - 5, box.getWidth() + 8, 18)) {
+                return super.mouseClicked(Math.max(box.getX(), Math.min(mx, box.getX() + box.getWidth() - 1)), box.getY() + 4, button);
             }
+        }
+        if (catalogOpen) {
             return catalogClick(mx, my);
         }
         if (create) {
@@ -736,7 +1002,6 @@ public final class TradeScreen extends Screen {
             playClick();
             create = true;
             selected = null;
-            modalStarted = System.currentTimeMillis();
             setFocused(null);
             updateVisibility();
             return true;
@@ -746,44 +1011,46 @@ public final class TradeScreen extends Screen {
             action("claim", new UUID(0, 0), 0);
             return true;
         }
-        if (hit(mx, my, mineButtonArea())) {
-            playClick();
-            mine = !mine;
-            scroll = 0;
-            selected = null;
+        if (hit(mx, my, tabArea(false)) || hit(mx, my, tabArea(true))) {
+            boolean personal = hit(mx, my, tabArea(true));
+            if (mine == personal) return true;
+            startTurn(personal);
+            mine = personal;
+            noticeKey = null;
+            filter = "all";
+            search.setValue("");
+            page = 0;
             updateVisibility();
             return true;
         }
         if (hit(mx, my, filterButtonArea())) {
             playClick();
             filter = filter.equals("all") ? "trade" : filter.equals("trade") ? "auction" : "all";
-            scroll = 0;
+            page = 0;
             selected = null;
             updateVisibility();
             return true;
         }
-        if (hit(mx, my, upButtonArea())) {
-            playClick();
-            scroll = Math.max(0, scroll - 1);
+        if (hit(mx, my, previousButtonArea())) {
+            changePage(-1);
             return true;
         }
-        if (hit(mx, my, downButtonArea())) {
-            playClick();
-            scroll = Math.min(maxScroll(), scroll + 1);
+        if (hit(mx, my, nextButtonArea())) {
+            changePage(1);
             return true;
         }
         TradeRecord chosen = selectedAuction();
         if (chosen != null && !mine) {
-            if (hit(mx, my, bidButtonArea()) || hit(mx, my, bidSubmitButtonArea())) {
+            if (hit(mx, my, bidButtonArea())) {
                 playClick();
+                rememberStampClick("message.trade_hub.bid_placed", mx, my);
                 action("bid", chosen.id, number(bidCount.getValue(), 0));
                 return true;
             }
         }
-        List<TradeRecord> list = filtered();
-        for (int index = scroll * 2; index < Math.min(list.size(), (scroll + visibleRows()) * 2); index++) {
-            int position = index - scroll * 2;
-            ClickArea card = cardArea(position);
+        List<TradeRecord> list = currentPage();
+        for (int index = 0; index < list.size(); index++) {
+            ClickArea card = cardArea(index);
             TradeRecord record = list.get(index);
             if (mine && hit(mx, my, toggleButtonArea(card))) {
                 playClick();
@@ -795,11 +1062,12 @@ public final class TradeScreen extends Screen {
                 action("delete", record.id, 0);
                 return true;
             }
-            if (hit(mx, my, card.x(), card.y(), card.width(), card.height() + 16)) {
+            if (hit(mx, my, card)) {
                 playClick();
                 if (!mine && !record.auction) {
+                    rememberStampClick("message.trade_hub.traded", mx, my);
                     action("buy", record.id, 0);
-                } else if (!mine) {
+                } else if (!mine && remaining(record) > 0) {
                     selected = record.id;
                     bidCount.setValue(String.valueOf(Math.max(record.wantedCount, record.highestBid + 1)));
                     updateVisibility();
@@ -812,6 +1080,13 @@ public final class TradeScreen extends Screen {
 
     @Override
     public boolean keyPressed(int key, int scan, int modifiers) {
+        if (!create && !(getFocused() instanceof EditBox)
+            && (key == InputConstants.KEY_LEFT || key == InputConstants.KEY_RIGHT)) {
+            if (System.currentTimeMillis() - turnStarted >= TURN_MS) {
+                changePage(key == InputConstants.KEY_LEFT ? -1 : 1);
+            }
+            return true;
+        }
         if (minecraft != null && minecraft.options.keyInventory.matches(key, scan)) {
             if (getFocused() instanceof EditBox activeField && activeField.isFocused() && activeField.visible) {
                 return super.keyPressed(key, scan, modifiers);
@@ -830,6 +1105,12 @@ public final class TradeScreen extends Screen {
             return true;
         }
         return super.keyPressed(key, scan, modifiers);
+    }
+
+    @Override
+    public void removed() {
+        super.removed();
+        if (minecraft.getConnection() != null) action("close", new UUID(0, 0), 0);
     }
 
     @Override

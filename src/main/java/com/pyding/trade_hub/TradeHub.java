@@ -1,5 +1,11 @@
 package com.pyding.trade_hub;
 
+import com.pyding.trade_hub.command.TradeCommands;
+import com.pyding.trade_hub.config.TradeConfig;
+import com.pyding.trade_hub.item.CharterItem;
+import com.pyding.trade_hub.network.TradeNetwork;
+import com.pyding.trade_hub.server.TradeUtils;
+
 import net.minecraft.world.item.*;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.resources.ResourceLocation;
