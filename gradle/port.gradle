@@ -1,0 +1,45 @@
+group = 'com.pyding.trade_hub'
+version = file('../gradle/mod-version.txt').text.trim()
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+processResources {
+    inputs.property 'modVersion', project.version
+    filesMatching(['META-INF/*mods.toml','fabric.mod.json','mcmod.info']) { expand modVersion: project.version }
+}
+def legacy = project.name.startsWith('trade_hub-forge-')
+if (legacy) {
+    sourceSets.main.java.srcDirs '../shared/config/src/main/java', '../shared/legacy/src/main/java'
+}
+if (legacy && !project.name.endsWith('1.16.5')) {
+    // Translate the shared JSON dictionaries into the older Minecraft .lang format.
+    def old = project.name.endsWith('1.7.10')
+    def translations = file('../common/src/main/resources/assets/trade_hub/lang')
+    def generated = layout.buildDirectory.dir('generated/translations')
+    def convertLang = tasks.register('convertLang') {
+        inputs.dir translations
+        outputs.dir generated
+        doLast {
+            def out = generated.get().dir('assets/trade_hub/lang').asFile
+            out.mkdirs()
+            translations.eachFileMatch(~/.*\.json/) { input ->
+                def name = input.name.replace('.json','')
+                if (old) name = name.substring(0,3) + name.substring(3).toUpperCase(Locale.ROOT)
+                def entries = new groovy.json.JsonSlurper().parse(input, 'UTF-8')
+                entries['item.trade_hub.trade_charter.name'] = entries['item.trade_hub.trade_charter']
+                new File(out, name + '.lang').setText(entries.collect { k,v -> k + '=' + v }.join('\n') + '\n', 'UTF-8')
+            }
+        }
+    }
+    processResources {
+        dependsOn convertLang
+        from generated
+        from('../common/src/main/resources') {
+            exclude 'assets/*/lang/**'
+            if (old) {
+                exclude 'assets/*/models/**'
+                eachFile { f -> f.path = f.path.replace('textures/item/', 'textures/items/') }
+            }
+        }
+    }
+} else {
+    sourceSets.main.resources.srcDir '../common/src/main/resources'
+}

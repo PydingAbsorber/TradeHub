@@ -1,0 +1,19 @@
+plugins { id 'fabric-loom' version '1.10.5' }
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+repositories { mavenCentral() }
+dependencies {
+    minecraft 'com.mojang:minecraft:1.20.1'
+    mappings loom.officialMojangMappings()
+    modImplementation 'net.fabricmc:fabric-loader:0.16.10'
+    modImplementation 'net.fabricmc.fabric-api:fabric-api:0.92.6+1.20.1'
+}
+apply from: '../gradle/port.gradle'
+
+sourceSets.main {
+    java.srcDirs '../common/src/main/java', '../shared/config/src/main/java', '../shared/fabric/src/main/java'
+    resources.srcDir '../forge-1.20.1/src/main/resources'
+    resources.exclude 'META-INF/**', 'pack.mcmeta'
+}
+compileJava.source fileTree('../forge-1.20.1/src/main/java') {
+    include '**/data/StackIO.java', '**/data/PlatformSavedData.java', '**/client/BookScreen.java'
+}

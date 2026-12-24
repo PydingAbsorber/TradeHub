@@ -1,0 +1,12 @@
+[
+  {
+    "modid": "trade_hub",
+    "name": "Trade Hub",
+    "version": "${modVersion}",
+    "mcversion": "1.12.2",
+    "authorList": [
+      "Pyding"
+    ],
+    "description": "Trading marketplace with offline listings and auctions"
+  }
+]

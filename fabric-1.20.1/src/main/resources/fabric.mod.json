@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "trade_hub",
+  "version": "${modVersion}",
+  "name": "Trade Hub",
+  "authors": [
+    "Pyding"
+  ],
+  "license": "All Rights Reserved",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.pyding.trade_hub.TradeHub"
+    ],
+    "client": [
+      "com.pyding.trade_hub.client.TradeClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.10",
+    "fabric-api": "*",
+    "minecraft": "1.20.1",
+    "java": ">=17"
+  }
+}

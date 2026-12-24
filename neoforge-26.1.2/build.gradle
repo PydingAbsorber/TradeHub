@@ -1,0 +1,10 @@
+plugins { id 'net.neoforged.moddev' version '2.0.149' }
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+neoForge {
+    version = '26.1.2.130'
+    runs { client { client() }; server { server() } }
+    mods { trade_hub { sourceSet sourceSets.main } }
+}
+apply from: '../gradle/port.gradle'
+sourceSets.main.java.srcDir '../shared/mc26/src/main/java'
+sourceSets.main.resources.srcDir '../shared/mc26/src/main/resources'

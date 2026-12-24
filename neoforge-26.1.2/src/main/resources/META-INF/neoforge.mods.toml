@@ -1,0 +1,21 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="All Rights Reserved"
+[[mods]]
+modId="trade_hub"
+version="${modVersion}"
+displayName="Trade Hub"
+authors="Pyding"
+description="Trading marketplace with offline listings and auctions"
+[[dependencies.trade_hub]]
+modId="neoforge"
+type="required"
+versionRange="[26.1.2.130,26.1.3)"
+ordering="NONE"
+side="BOTH"
+[[dependencies.trade_hub]]
+modId="minecraft"
+type="required"
+versionRange="[26.1.2,26.1.3)"
+ordering="NONE"
+side="BOTH"
