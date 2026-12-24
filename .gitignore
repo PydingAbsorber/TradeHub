@@ -1,3 +1,7 @@
 /.gradle/
 run/
 build/
+.gradle/
+run-server/
+**/.fabric/
+**/out/

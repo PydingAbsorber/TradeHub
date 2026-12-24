@@ -3,7 +3,7 @@ plugins { id 'base' }
 subprojects { target ->
     apply plugin: 'java'
     group = 'com.pyding.trade_hub'
-    version = '1.1.2'
+    version = rootProject.file('gradle/mod-version.txt').text.trim()
     base.archivesName = "trade_hub-${project.name}"
 
     // Compile against each target's own Minecraft classes and mappings.
@@ -19,4 +19,52 @@ subprojects { target ->
     rootProject.tasks.named('assemble') { dependsOn "${target.path}:assemble" }
     rootProject.tasks.named('check') { dependsOn "${target.path}:check" }
     rootProject.tasks.named('clean') { dependsOn "${target.path}:clean" }
+}
+
+// Separate wrappers keep Loom, ForgeGradle 1/5 and Java 25 out of each other's classpaths.
+def ports = [
+    'forge-1.7.10': 8, 'forge-1.12.2': 17, 'forge-1.16.5': 17,
+    'fabric-1.20.1': 21, 'fabric-1.21.1': 21,
+    'neoforge-26.1.2': 25, 'fabric-26.1.2': 25
+]
+def windows = System.getProperty('os.name').startsWith('Windows')
+def toolchains = project(':forge-1.20.1').javaToolchains
+// Gradle 8 can miss JDKs installed by older wrappers and newer Windows installers.
+def javaHomeFor = { int major, launcher ->
+    def override = System.getenv("JDK${major}")
+    if (override) return override
+    def roots = [new File(gradle.gradleUserHomeDir, 'jdks')]
+    if (windows) roots.add(new File(System.getenv('ProgramFiles'), 'Java'))
+    for (def dir : roots) {
+        for (def home : (dir.listFiles() ?: []).sort { a, b -> b.name <=> a.name }) {
+            def release = new File(home, 'release')
+            if (!release.isFile() || !new File(home, windows ? 'bin/javac.exe' : 'bin/javac').isFile()) continue
+            def props = new Properties()
+            release.withInputStream { props.load(it) }
+            def version = props.getProperty('JAVA_VERSION', '').replace('"','').replaceFirst('^1[.]','')
+            if (version.tokenize('.-+').find() == major.toString()) return home.absolutePath
+        }
+    }
+    launcher.get().metadata.installationPath.asFile.absolutePath
+}
+def portTasks = ports.collect { port, jdk ->
+    def launcher = toolchains.launcherFor { languageVersion = JavaLanguageVersion.of(jdk) }
+    def taskFor = { String action ->
+        tasks.register("${action}-${port}", Exec) {
+            group = action == 'build' ? 'build' : 'application'
+            workingDir file(port)
+            def wrapper = windows ? ['cmd', '/c', 'gradlew.bat'] : ['sh','./gradlew']
+            commandLine wrapper + [action] + (gradle.startParameter.offline ? ['--offline'] : [])
+            doFirst {
+                environment 'JAVA_HOME', javaHomeFor(jdk, launcher)
+            }
+        }
+    }
+    taskFor('runClient')
+    taskFor('build')
+}
+tasks.register('buildAll') {
+    group = 'build'
+    description = 'Build the two native subprojects and all standalone ports.'
+    dependsOn tasks.named('build'), portTasks
 }
